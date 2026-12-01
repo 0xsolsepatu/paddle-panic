@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Paddle Panic — one prompt, one game</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html,body{margin:0;padding:0;background:#191419;height:100%;overflow:hidden}
+  canvas{display:block;margin:0 auto;background:#191419}
+</style>
+</head>
+<body>
+<canvas id="game" width="1080" height="1920"></canvas>
+<script>
+/*
+ * PADDLE PANIC — a tiny Breakout with a twist.
+ * Built from ONE prompt:
+ * "Build a tiny Breakout game in one self-contained HTML file: neon style on
+ *  a dark background, paddle at the bottom controlled by mouse or arrow keys,
+ *  a ball that bounces off walls, paddle and bricks, five rows of coloured
+ *  bricks, a score counter, lives, and a twist — every brick broken makes the
+ *  ball a little faster and the paddle a little shorter. Show 'GAME OVER' when
+ *  lives run out and 'YOU WIN' when all bricks are cleared. No external
+ *  files, no network."
+ * Twist as built: +4% ball speed and -2% paddle width per brick broken.
+ * ?demo=1 : the paddle plays itself (auto-follow with a little lag) and the
+ * game auto-restarts after GAME OVER / YOU WIN, so the clip never stalls.
+ */
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+const W = 1080, H = 1920;
+const DEMO = new URLSearchParams(location.search).get('demo') === '1';
+
+const ROWS = 5, COLS = 8;
+const BRICK_W = 118, BRICK_H = 44, GAP = 12;
+const GRID_W = COLS * BRICK_W + (COLS - 1) * GAP;
+const GRID_X = (W - GRID_W) / 2, GRID_Y = 330;
+const COLORS = ['#c41c83', '#ff5fa2', '#ffd166', '#2ec4b6', '#7b61ff'];
+const PADDLE_Y = H - 260;
+const PADDLE_H = 30;
+
+let bricks, ball, paddleW, paddleX, score, lives, speed, level, state, stateT, msg;
+let trail = [];
+
+function resetBricks() {
+  bricks = [];
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      bricks.push({ x: GRID_X + c * (BRICK_W + GAP), y: GRID_Y + r * (BRICK_H + GAP),
+                    w: BRICK_W, h: BRICK_H, alive: true, color: COLORS[r] });
+}
+function resetBall() {
+  ball = { x: W / 2, y: PADDLE_Y - 40, vx: 7.5, vy: -11, r: 22 };
+}
+function newGame() {
+  resetBricks();
+  resetBall();
+  paddleW = 300; paddleX = (W - paddleW) / 2;
+  score = 0; lives = 3; speed = 1; level = 1;
+  state = 'play'; stateT = 0; msg = '';
+}
+newGame();
+
+function serve() { resetBall(); state = 'play'; }
+
+function step() {
+  if (state !== 'play') {
+    stateT++;
+    if (DEMO && stateT > 150) newGame();   // auto-restart for the clip
+    return;
+  }
+  // demo autopilot: chase the ball with a lag so it sometimes misses
+  if (DEMO) {
+    const target = ball.x - paddleW / 2 + Math.sin(performance.now() / 900) * 26;
+    paddleX += (target - paddleX) * 0.22;
+  }
+  paddleX = Math.max(0, Math.min(W - paddleW, paddleX));
+  ball.x += ball.vx * speed;
+  ball.y += ball.vy * speed;
+  if (ball.x < ball.r) { ball.x = ball.r; ball.vx = Math.abs(ball.vx); }
+  if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx = -Math.abs(ball.vx); }
+  if (ball.y < ball.r + 200) { ball.y = ball.r + 200; ball.vy = Math.abs(ball.vy); }
+  // ball trail (so motion reads in the clip)
+  trail.push({ x: ball.x, y: ball.y });
+  if (trail.length > 10) trail.shift();
+  // paddle
+  if (ball.y + ball.r >= PADDLE_Y && ball.y - ball.r <= PADDLE_Y + PADDLE_H &&
+      ball.x >= paddleX && ball.x <= paddleX + paddleW && ball.vy > 0) {
+    const off = (ball.x - (paddleX + paddleW / 2)) / (paddleW / 2); // -1..1
+    const ang = off * 1.1;
+    const sp = Math.hypot(ball.vx, ball.vy);
+    ball.vx = Math.sin(ang) * sp;
+    ball.vy = -Math.cos(ang) * sp;
+    ball.y = PADDLE_Y - ball.r - 1;
+  }
+  // bricks
+  for (const b of bricks) {
+    if (!b.alive) continue;
+    if (ball.x + ball.r > b.x && ball.x - ball.r < b.x + b.w &&
+        ball.y + ball.r > b.y && ball.y - ball.r < b.y + b.h) {
+      b.alive = false;
+      score += 10;
+      speed *= 1.04;                 // twist: faster every brick
+      paddleW = Math.max(120, paddleW * 0.98); // twist: shorter paddle
+      level = Math.floor((speed - 1) / 0.04) + 1;
+      ball.vy = -ball.vy;
+      if (bricks.every(x => !x.alive)) { state = 'win'; stateT = 0; msg = 'YOU WIN'; }
+      break;
+    }
+  }
+  // lost the ball
+  if (ball.y - ball.r > H) {
+    lives--;
+    if (lives <= 0) { state = 'over'; stateT = 0; msg = 'GAME OVER'; }
+    else serve();
+  }
+}
+
+function draw() {
+  ctx.fillStyle = '#191419';
+  ctx.fillRect(0, 0, W, H);
+  // faint stars
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  const stars = [[90,260],[240,180],[420,300],[660,190],[880,280],[1020,220],[150,520],[960,480],[540,240],[760,420]];
+  for (const [sx, sy] of stars) { ctx.beginPath(); ctx.arc(sx, sy, 4, 0, 7); ctx.fill(); }
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 84px system-ui, sans-serif';
+  ctx.fillText('PADDLE PANIC', W / 2, 130);
+  ctx.font = '700 34px system-ui, sans-serif';
+  ctx.fillStyle = '#c41c83';
+  ctx.fillText('EVERY BRICK MAKES IT FASTER  •  AND THE PADDLE SHORTER', W / 2, 190);
+
+  // HUD
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 52px system-ui, sans-serif';
+  ctx.fillText('SCORE  ' + score, 60, 268);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText('SPEED x' + speed.toFixed(2), W - 60, 268);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ff5fa2';
+  ctx.font = '700 40px system-ui, sans-serif';
+  ctx.fillText('LIVES  ' + '●'.repeat(Math.max(0, lives)) + '○'.repeat(Math.max(0, 3 - lives)), 60, H - 130);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#2ec4b6';
+  ctx.fillText('BRICKS LEFT  ' + bricks.filter(b => b.alive).length, W - 60, H - 130);
+
+  // bricks
+  for (const b of bricks) {
+    if (!b.alive) continue;
+    ctx.fillStyle = b.color;
+    ctx.beginPath();
+    ctx.roundRect(b.x, b.y, b.w, b.h, 12);
+    ctx.fill();
+  }
+  // paddle
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.roundRect(paddleX, PADDLE_Y, paddleW, PADDLE_H, 15);
+  ctx.fill();
+  ctx.fillStyle = '#c41c83';
+  ctx.beginPath();
+  ctx.roundRect(paddleX + 8, PADDLE_Y + 8, paddleW - 16, 7, 4);
+  ctx.fill();
+  // ball trail
+  for (let i = 0; i < trail.length; i++) {
+    const p = trail[i];
+    ctx.fillStyle = `rgba(255,209,102,${0.05 + 0.30 * (i / trail.length)})`;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, ball.r * (0.35 + 0.6 * (i / trail.length)), 0, 7);
+    ctx.fill();
+  }
+  // ball
+  ctx.fillStyle = '#ffd166';
+  ctx.beginPath();
+  ctx.arc(ball.x, ball.y, ball.r, 0, 7);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(ball.x - 7, ball.y - 7, 8, 0, 7);
+  ctx.fill();
+
+  if (state === 'over' || state === 'win') {
+    ctx.fillStyle = 'rgba(25,20,25,0.72)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = state === 'win' ? '#2ec4b6' : '#c41c83';
+    ctx.font = '900 130px system-ui, sans-serif';
+    ctx.fillText(msg, W / 2, H / 2 - 40);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 52px system-ui, sans-serif';
+    ctx.fillText('FINAL SCORE  ' + score, W / 2, H / 2 + 60);
+    if (DEMO) {
+      ctx.fillStyle = '#8a808a';
+      ctx.font = '600 40px system-ui, sans-serif';
+      ctx.fillText('restarting…', W / 2, H / 2 + 140);
+    }
+  }
+  if (state === 'play') {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.font = '600 36px system-ui, sans-serif';
+    ctx.fillText(DEMO ? 'auto-playing  •  built from one prompt' : 'move with mouse or ← →', W / 2, H - 60);
+  }
+}
+
+let last = 0;
+function loop(t) {
+  if (t - last >= 1000 / 60) { step(); draw(); last = t; }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// human controls
+addEventListener('mousemove', e => {
+  const r = cv.getBoundingClientRect();
+  paddleX = (e.clientX - r.left) * (W / r.width) - paddleW / 2;
+});
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft') paddleX -= 42;
+  if (e.key === 'ArrowRight') paddleX += 42;
+});
+</script>
+</body>
+</html>
